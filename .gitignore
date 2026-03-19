@@ -1,0 +1,15 @@
+.venv/
+*.log
+.cache/
+.cursor/
+.cursor-server/
+.local/
+.ssh/
+**/venv/
+**/__pycache__/
+*.pyc
+*.db
+.bash_history
+.lesshst
+resize.log
+1__git_backup/
