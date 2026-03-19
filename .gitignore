@@ -1,3 +1,4 @@
+.github_pat
 .venv/
 *.log
 .cache/
