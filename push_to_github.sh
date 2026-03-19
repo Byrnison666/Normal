@@ -14,7 +14,7 @@ fi
 AUTH_REMOTE="https://Byrnison666:${TOKEN}@github.com/Byrnison666/Normal.git"
 
 echo "Тянем main с GitHub и объединяем с локальной веткой..."
-git pull "$AUTH_REMOTE" main --allow-unrelated-histories --no-edit
+git pull "$AUTH_REMOTE" main --allow-unrelated-histories --no-rebase --no-edit
 
 echo "Отправляем на GitHub..."
 git push "$AUTH_REMOTE" main:main
