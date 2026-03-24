@@ -11,6 +11,12 @@ def get_connection():
     return conn
 
 
+def _ensure_column(conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+    cols = [row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()]
+    if column not in cols:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+
+
 def init_db():
     with get_connection() as conn:
         conn.executescript("""
@@ -45,6 +51,7 @@ def init_db():
                 created_at TEXT NOT NULL
             );
         """)
+        _ensure_column(conn, "profiles", "delivery_address", "TEXT")
 
 
 def get_profile(user_id: int):
@@ -65,6 +72,17 @@ def upsert_profile(user_id: int, fio: str, phone: str):
                ON CONFLICT(user_id) DO UPDATE SET
                fio = excluded.fio, phone = excluded.phone, updated_at = excluded.updated_at""",
             (user_id, fio, phone, now, now),
+        )
+
+
+def set_delivery_address(user_id: int, address: str) -> None:
+    import datetime
+
+    now = datetime.datetime.now().isoformat()
+    with get_connection() as conn:
+        conn.execute(
+            "UPDATE profiles SET delivery_address = ?, updated_at = ? WHERE user_id = ?",
+            (address.strip(), now, user_id),
         )
 
 

@@ -16,6 +16,7 @@ def main_menu() -> ReplyKeyboardMarkup:
                 KeyboardButton(text="Инструкция"),
                 KeyboardButton(text="Памятка"),
             ],
+            [KeyboardButton(text="Адрес доставки")],
             [KeyboardButton(text="Поддержка")],
         ],
         resize_keyboard=True,
@@ -24,6 +25,25 @@ def main_menu() -> ReplyKeyboardMarkup:
 
 def hide_keyboard() -> ReplyKeyboardRemove:
     return ReplyKeyboardRemove()
+
+
+def delivery_address_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [
+                InlineKeyboardButton(
+                    text="Площадь Комсомольская 4",
+                    callback_data="deladdr:1",
+                )
+            ],
+            [
+                InlineKeyboardButton(
+                    text="ул. Кольцевая 16",
+                    callback_data="deladdr:2",
+                )
+            ],
+        ]
+    )
 
 
 def confirmation_keyboard() -> InlineKeyboardMarkup:
