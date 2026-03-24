@@ -7,6 +7,7 @@ from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, CallbackQuery, Message
+import zxingcpp
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from pyzbar import pyzbar
 
@@ -36,11 +37,16 @@ async def _prompt_choose_delivery(message: Message, lead_text: str) -> None:
     )
 
 
-def _pick_code(decoded):
-    """
-    Выбирает "лучший" код из списка pyzbar.decode().
-    Правило: если есть QR — берём QR (Wildberries), иначе берём первый (обычно линейный штрихкод).
-    """
+def _zxing_best(results: list):
+    """Из результатов zxingcpp предпочитает QR, иначе первый."""
+    for r in results:
+        if r.format == zxingcpp.BarcodeFormat.QRCode:
+            return r
+    return results[0] if results else None
+
+
+def _pyzbar_best(decoded: list):
+    """Из результатов pyzbar предпочитает QR, иначе первый."""
     if not decoded:
         return None
     for item in decoded:
@@ -49,69 +55,82 @@ def _pick_code(decoded):
     return decoded[0]
 
 
-def _iter_barcode_variants(img: Image.Image):
-    """
-    Те же преобразования, что и при распознавании.
-    coord_scale = (ширина variant) / (ширина img) — чтобы перевести rect pyzbar в координаты исходника.
-    """
+def _decode_robust(img: Image.Image) -> list:
+    """Декодирует штрихкод/QR. Сначала zxingcpp (быстро, без предобработки), затем pyzbar с вариантами."""
+    results = zxingcpp.read_barcodes(img)
+    if results:
+        return [("zxing", r) for r in results]
+
     w, h = img.size
     gray = ImageOps.grayscale(img)
-    yield img, 1.0
-    yield gray, 1.0
-    auto = ImageOps.autocontrast(gray)
-    yield auto, 1.0
-    yield auto.filter(ImageFilter.SHARPEN), 1.0
-    yield ImageEnhance.Contrast(gray).enhance(3.0), 1.0
-    for thresh in (80, 100, 128, 160, 200):
-        yield auto.point(lambda x, t=thresh: 255 if x > t else 0), 1.0
-    blurred = gray.filter(ImageFilter.GaussianBlur(radius=1))
-    yield blurred, 1.0
-    blurred_contrast = ImageEnhance.Contrast(blurred).enhance(2.5)
-    yield blurred_contrast, 1.0
-    for thresh in (100, 128, 160):
-        yield blurred_contrast.point(lambda x, t=thresh: 255 if x > t else 0), 1.0
+    variants = [
+        img, gray,
+        ImageOps.autocontrast(gray),
+        ImageOps.autocontrast(gray).filter(ImageFilter.SHARPEN),
+        ImageEnhance.Contrast(gray).enhance(3.0),
+    ]
     if max(w, h) < 2000:
         scaled = gray.resize((w * 2, h * 2), Image.LANCZOS)
-        yield scaled, 2.0
-        scaled_auto = ImageOps.autocontrast(scaled)
-        for thresh in (100, 128, 160):
-            yield scaled_auto.point(lambda x, t=thresh: 255 if x > t else 0), 2.0
-    if max(w, h) > 1000:
-        small = gray.resize((w // 2, h // 2), Image.LANCZOS)
-        yield small, 0.5
-
-
-def _decode_robust(img: Image.Image) -> list:
-    """Пробует несколько стратегий обработки для распознавания штрихкодов со скриншотов."""
-    for variant, _scale in _iter_barcode_variants(img):
-        decoded = pyzbar.decode(variant)
+        variants.append(scaled)
+        variants.append(ImageOps.autocontrast(scaled))
+    for v in variants:
+        decoded = pyzbar.decode(v)
         if decoded:
-            return decoded
+            return [("pyzbar", item) for item in decoded]
     return []
 
 
-def _crop_to_barcode(img: Image.Image) -> Image.Image:
-    """Обрезает вокруг найденного кода. Поля симметричные (~12% стороны кода), чтобы не срезать quiet zone."""
-    for variant, coord_scale in _iter_barcode_variants(img):
-        decoded = pyzbar.decode(variant)
-        picked = _pick_code(decoded)
-        if picked is None:
-            continue
-        r = picked.rect
-        left = int(round(r.left / coord_scale))
-        top = int(round(r.top / coord_scale))
-        bw = max(1, int(round(r.width / coord_scale)))
-        bh = max(1, int(round(r.height / coord_scale)))
-        mx = max(12, (bw + 7) // 8)
-        my = max(mx, (bh + 7) // 8)
-        x1 = max(0, left - mx)
-        y1 = max(0, top - my)
-        x2 = min(img.width, left + bw + mx)
-        y2 = min(img.height, top + bh + my)
-        if x2 <= x1 or y2 <= y1:
-            continue
-        return img.crop((x1, y1, x2, y2))
-    return img
+def _pick_best(results: list):
+    """Возвращает (engine, item) с приоритетом QR."""
+    zxing_results = [(e, r) for e, r in results if e == "zxing"]
+    pyzbar_results = [(e, r) for e, r in results if e == "pyzbar"]
+    if zxing_results:
+        best = _zxing_best([r for _, r in zxing_results])
+        return ("zxing", best) if best else None
+    if pyzbar_results:
+        best = _pyzbar_best([r for _, r in pyzbar_results])
+        return ("pyzbar", best) if best else None
+    return None
+
+
+def _get_code_text(engine: str, item) -> tuple[str, str]:
+    """Возвращает (значение, метка) для результата."""
+    if engine == "zxing":
+        is_qr = item.format == zxingcpp.BarcodeFormat.QRCode
+        return item.text, ("QR" if is_qr else "Штрихкод")
+    else:
+        is_qr = (getattr(item, "type", "") or "").upper() == "QRCODE"
+        return item.data.decode("utf-8", errors="replace"), ("QR" if is_qr else "Штрихкод")
+
+
+def _crop_to_barcode(img: Image.Image, results: list | None = None) -> Image.Image:
+    """Обрезает вокруг найденного кода с полями ~12% от размера кода."""
+    if results is None:
+        results = _decode_robust(img)
+    picked = _pick_best(results)
+    if picked is None:
+        return img
+    engine, item = picked
+    if engine == "zxing":
+        p = item.position
+        xs = [p.top_left.x, p.top_right.x, p.bottom_left.x, p.bottom_right.x]
+        ys = [p.top_left.y, p.top_right.y, p.bottom_left.y, p.bottom_right.y]
+        bx1, bx2 = min(xs), max(xs)
+        by1, by2 = min(ys), max(ys)
+    else:
+        r = item.rect
+        bx1, by1 = r.left, r.top
+        bx2, by2 = r.left + r.width, r.top + r.height
+    bw, bh = max(1, bx2 - bx1), max(1, by2 - by1)
+    mx = max(12, (bw + 7) // 8)
+    my = max(12, (bh + 7) // 8)
+    x1 = max(0, bx1 - mx)
+    y1 = max(0, by1 - my)
+    x2 = min(img.width, bx2 + mx)
+    y2 = min(img.height, by2 + my)
+    if x2 <= x1 or y2 <= y1:
+        return img
+    return img.crop((x1, y1, x2, y2))
 
 INSTRUCTION_TEXT = (
     "‼️‼️ <b>ВНИМАНИЕ</b> ‼️‼️\n"
@@ -382,22 +401,22 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         return
 
     photo_bytes.seek(0)
+    filename = "screenshot.png"
     try:
         img = Image.open(photo_bytes).convert("RGB")
         decoded = _decode_robust(img)
-        picked = _pick_code(decoded)
+        picked = _pick_best(decoded)
         if picked is not None:
-            barcode_value = picked.data.decode("utf-8", errors="replace")
-            barcode_type = (getattr(picked, "type", "") or "").upper()
-            barcode_label = "QR" if barcode_type == "QRCODE" else "Штрихкод"
-        img = _crop_to_barcode(img)
+            barcode_value, barcode_label = _get_code_text(*picked)
+        img = _crop_to_barcode(img, decoded)
         out = io.BytesIO()
-        img.save(out, format="JPEG", quality=90)
+        img.save(out, format="PNG")
         out.seek(0)
         payload = out.getvalue()
     except Exception:
         photo_bytes.seek(0)
         payload = photo_bytes.getvalue()
+        filename = "screenshot.jpg"
 
     safe_fio = escape(fio or "—")
     safe_phone = escape(phone or "—")
@@ -415,9 +434,9 @@ async def get_order_screenshot(message: Message, state: FSMContext):
 
     admin_ok = False
     try:
-        await message.bot.send_photo(
+        await message.bot.send_document(
             ADMIN_ID,
-            photo=BufferedInputFile(payload, filename="screenshot.jpg"),
+            document=BufferedInputFile(payload, filename=filename),
             caption=caption,
             parse_mode="HTML",
         )
@@ -429,9 +448,9 @@ async def get_order_screenshot(message: Message, state: FSMContext):
 
     group_ok = False
     try:
-        await message.bot.send_photo(
+        await message.bot.send_document(
             GROUP_ID,
-            photo=BufferedInputFile(payload, filename="screenshot.jpg"),
+            document=BufferedInputFile(payload, filename=filename),
             caption=caption,
             parse_mode="HTML",
         )
@@ -481,31 +500,28 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
         await _send_with_menu(message, "❌ Не удалось обработать изображение.")
         return
     decoded = _decode_robust(img)
-    if not decoded:
-        await _send_with_menu(message, "❌ Код не найден на изображении.")
-        return
-    picked = _pick_code(decoded)
+    picked = _pick_best(decoded)
     if picked is None:
         await _send_with_menu(message, "❌ Код не найден на изображении.")
         return
-    barcode_value = picked.data.decode("utf-8", errors="replace")
-    barcode_type = (getattr(picked, "type", "") or "").upper()
-    barcode_label = "QR" if barcode_type == "QRCODE" else "Штрихкод"
+    barcode_value, barcode_label = _get_code_text(*picked)
     profile = get_profile(message.from_user.id)
     fio = (profile.get("fio") or "").strip() if profile else ""
     phone = (profile.get("phone") or "").strip() if profile else ""
     delivery_raw = (profile.get("delivery_address") or "").strip() if profile else ""
     username = f"@{message.from_user.username}" if message.from_user.username else "нет"
+    doc_filename = "barcode.png"
     try:
-        img_cropped = _crop_to_barcode(img)
+        img_cropped = _crop_to_barcode(img, decoded)
         out = io.BytesIO()
-        img_cropped.convert("RGB").save(out, format="JPEG", quality=90)
+        img_cropped.convert("RGB").save(out, format="PNG")
         out.seek(0)
         payload = out.getvalue()
     except Exception:
         logger.exception("Failed to crop barcode image for user_id=%s", message.from_user.id)
         photo_bytes.seek(0)
         payload = photo_bytes.getvalue()
+        doc_filename = "barcode.jpg"
     safe_barcode = escape(barcode_value)
     safe_fio = escape(fio or "—")
     safe_phone = escape(phone or "—")
@@ -521,9 +537,9 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
     )
     admin_ok = False
     try:
-        await message.bot.send_photo(
+        await message.bot.send_document(
             ADMIN_ID,
-            photo=BufferedInputFile(payload, filename="barcode.jpg"),
+            document=BufferedInputFile(payload, filename=doc_filename),
             caption=group_caption,
             parse_mode="HTML",
         )
@@ -535,9 +551,9 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
 
     group_ok = False
     try:
-        await message.bot.send_photo(
+        await message.bot.send_document(
             GROUP_ID,
-            photo=BufferedInputFile(payload, filename="barcode.jpg"),
+            document=BufferedInputFile(payload, filename=doc_filename),
             caption=group_caption,
             parse_mode="HTML",
         )
