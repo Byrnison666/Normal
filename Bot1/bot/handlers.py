@@ -1,12 +1,13 @@
 import io
-from datetime import datetime
+import logging
+from html import escape
 
 from aiogram import F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import BufferedInputFile, Message
-from PIL import Image
+from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from pyzbar import pyzbar
 
 from bot.config import ADMIN_ID, GROUP_ID
@@ -18,7 +19,7 @@ from bot.database import (
 from bot.keyboard import hide_keyboard, main_menu
 
 router = Router()
-
+logger = logging.getLogger(__name__)
 
 def _pick_code(decoded):
     """
@@ -33,23 +34,69 @@ def _pick_code(decoded):
     return decoded[0]
 
 
+def _iter_barcode_variants(img: Image.Image):
+    """
+    Те же преобразования, что и при распознавании.
+    coord_scale = (ширина variant) / (ширина img) — чтобы перевести rect pyzbar в координаты исходника.
+    """
+    w, h = img.size
+    gray = ImageOps.grayscale(img)
+    yield img, 1.0
+    yield gray, 1.0
+    auto = ImageOps.autocontrast(gray)
+    yield auto, 1.0
+    yield auto.filter(ImageFilter.SHARPEN), 1.0
+    yield ImageEnhance.Contrast(gray).enhance(3.0), 1.0
+    for thresh in (80, 100, 128, 160, 200):
+        yield auto.point(lambda x, t=thresh: 255 if x > t else 0), 1.0
+    blurred = gray.filter(ImageFilter.GaussianBlur(radius=1))
+    yield blurred, 1.0
+    blurred_contrast = ImageEnhance.Contrast(blurred).enhance(2.5)
+    yield blurred_contrast, 1.0
+    for thresh in (100, 128, 160):
+        yield blurred_contrast.point(lambda x, t=thresh: 255 if x > t else 0), 1.0
+    if max(w, h) < 2000:
+        scaled = gray.resize((w * 2, h * 2), Image.LANCZOS)
+        yield scaled, 2.0
+        scaled_auto = ImageOps.autocontrast(scaled)
+        for thresh in (100, 128, 160):
+            yield scaled_auto.point(lambda x, t=thresh: 255 if x > t else 0), 2.0
+    if max(w, h) > 1000:
+        small = gray.resize((w // 2, h // 2), Image.LANCZOS)
+        yield small, 0.5
+
+
+def _decode_robust(img: Image.Image) -> list:
+    """Пробует несколько стратегий обработки для распознавания штрихкодов со скриншотов."""
+    for variant, _scale in _iter_barcode_variants(img):
+        decoded = pyzbar.decode(variant)
+        if decoded:
+            return decoded
+    return []
+
+
 def _crop_to_barcode(img: Image.Image) -> Image.Image:
-    """Обрезает изображение до области штрихкода и цифр рядом. Если не найден ровно один штрихкод — возвращает исходное."""
-    decoded = pyzbar.decode(img)
-    picked = _pick_code(decoded)
-    if picked is None:
-        return img
-    rect = picked.rect
-    # Небольшой отступ по краям; справа и снизу больше — там часто цифры
-    pad_l = max(3, rect.width // 10)
-    pad_r = max(20, rect.width // 2)
-    pad_t = max(3, rect.height // 10)
-    pad_b = max(20, rect.height // 2)
-    x1 = max(0, rect.left - pad_l)
-    y1 = max(0, rect.top - pad_t)
-    x2 = min(img.width, rect.left + rect.width + pad_r)
-    y2 = min(img.height, rect.top + rect.height + pad_b)
-    return img.crop((x1, y1, x2, y2))
+    """Обрезает вокруг найденного кода. Поля симметричные (~12% стороны кода), чтобы не срезать quiet zone."""
+    for variant, coord_scale in _iter_barcode_variants(img):
+        decoded = pyzbar.decode(variant)
+        picked = _pick_code(decoded)
+        if picked is None:
+            continue
+        r = picked.rect
+        left = int(round(r.left / coord_scale))
+        top = int(round(r.top / coord_scale))
+        bw = max(1, int(round(r.width / coord_scale)))
+        bh = max(1, int(round(r.height / coord_scale)))
+        mx = max(12, (bw + 7) // 8)
+        my = max(mx, (bh + 7) // 8)
+        x1 = max(0, left - mx)
+        y1 = max(0, top - my)
+        x2 = min(img.width, left + bw + mx)
+        y2 = min(img.height, top + bh + my)
+        if x2 <= x1 or y2 <= y1:
+            continue
+        return img.crop((x1, y1, x2, y2))
+    return img
 
 INSTRUCTION_TEXT = (
     "‼️‼️ <b>ВНИМАНИЕ</b> ‼️‼️\n"
@@ -220,63 +267,85 @@ async def btn_support(message: Message, state: FSMContext):
 @router.message(OrderForm.screenshot, F.photo)
 async def get_order_screenshot(message: Message, state: FSMContext):
     data = await state.get_data()
-    fio = data["fio"]
-    phone = data["phone"]
+    fio = (data.get("fio") or "").strip()
+    phone = (data.get("phone") or "").strip()
 
-    created_at = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     username = f"@{message.from_user.username}" if message.from_user.username else "нет"
-
-    with open("orders.txt", "a", encoding="utf-8") as f:
-        f.write(
-            f"{created_at} | ФИО: {fio} | Телефон: {phone} | Username: {username}\n"
-        )
-
-    admin_caption = (
-        f"Новая заявка\n\nФИО: {fio}\nТелефон: {phone}\n"
-        f"Дата: {created_at}\nUsername: {username}"
-    )
-    group_caption = (
-        f"Новая заявка\n\nФИО: {fio}\nТелефон: {phone}\nДата: {created_at}"
-    )
 
     photo = message.photo[-1]
     photo_bytes = await message.bot.download(photo)
     barcode_value = None
     barcode_label = None
-    if photo_bytes:
+
+    if not photo_bytes:
+        await message.answer(
+            "❌ Не удалось загрузить фото. Отправьте скриншот ещё раз.",
+            reply_markup=hide_keyboard(),
+        )
+        return
+
+    photo_bytes.seek(0)
+    try:
+        img = Image.open(photo_bytes).convert("RGB")
+        decoded = _decode_robust(img)
+        picked = _pick_code(decoded)
+        if picked is not None:
+            barcode_value = picked.data.decode("utf-8", errors="replace")
+            barcode_type = (getattr(picked, "type", "") or "").upper()
+            barcode_label = "QR" if barcode_type == "QRCODE" else "Штрихкод"
+        img = _crop_to_barcode(img)
+        out = io.BytesIO()
+        img.save(out, format="JPEG", quality=90)
+        out.seek(0)
+        payload = out.getvalue()
+    except Exception:
         photo_bytes.seek(0)
-        try:
-            img = Image.open(photo_bytes).convert("RGB")
-            decoded = pyzbar.decode(img)
-            picked = _pick_code(decoded)
-            if picked is not None:
-                barcode_value = picked.data.decode("utf-8", errors="replace")
-                barcode_type = (getattr(picked, "type", "") or "").upper()
-                barcode_label = "QR" if barcode_type == "QRCODE" else "Штрихкод"
-                add_barcode_scan(
-                    user_id=message.from_user.id,
-                    username=username,
-                    phone=phone or None,
-                    order_number=None,
-                    barcode_value=barcode_value,
-                )
-            img = _crop_to_barcode(img)
-            out = io.BytesIO()
-            img.save(out, format="JPEG", quality=90)
-            out.seek(0)
-            payload = out.getvalue()
-        except Exception:
-            photo_bytes.seek(0)
-            payload = photo_bytes.getvalue()
-        if barcode_value and barcode_label:
-            admin_caption = f"{admin_caption}\n\n{barcode_label}: {barcode_value}"
-            group_caption = f"{group_caption}\n\n{barcode_label}: {barcode_value}"
-        input_file = BufferedInputFile(payload, filename="screenshot.jpg")
-        await message.bot.send_photo(ADMIN_ID, photo=input_file, caption=admin_caption)
-        input_file = BufferedInputFile(payload, filename="screenshot.jpg")
-        await message.bot.send_photo(GROUP_ID, photo=input_file, caption=group_caption)
+        payload = photo_bytes.getvalue()
+
+    safe_fio = escape(fio or "—")
+    safe_phone = escape(phone or "—")
+    safe_username = escape(username)
+    barcode_header = f"{barcode_label}: {escape(barcode_value)}\n\n" if barcode_value and barcode_label else ""
+    caption = (
+        f"{barcode_header}"
+        f"📦 <b>Выдавать:</b>\n"
+        f"ФИО: {safe_fio}\n"
+        f"Тел: {safe_phone}\n"
+        f"Username: {safe_username} (ID: {message.from_user.id})"
+    )
+
+    try:
+        await message.bot.send_photo(
+            ADMIN_ID,
+            photo=BufferedInputFile(payload, filename="screenshot.jpg"),
+            caption=caption,
+            parse_mode="HTML",
+        )
+        await message.bot.send_photo(
+            GROUP_ID,
+            photo=BufferedInputFile(payload, filename="screenshot.jpg"),
+            caption=caption,
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception(
+            "Forward order screenshot failed user_id=%s", message.from_user.id
+        )
+        await message.answer(
+            "❌ Не удалось отправить заявку администратору и в группу. "
+            "Отправьте скриншот ещё раз или обратитесь в поддержку.",
+            reply_markup=hide_keyboard(),
+        )
+        return
 
     if barcode_value and barcode_label:
+        add_barcode_scan(
+            user_id=message.from_user.id,
+            username=username,
+            phone=phone or None,
+            order_number=None,
+            barcode_value=barcode_value,
+        )
         await message.answer(
             f"Заявка успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
             reply_markup=main_menu(),
@@ -296,11 +365,11 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
         return
     photo_bytes.seek(0)
     try:
-        img = Image.open(photo_bytes)
+        img = Image.open(photo_bytes).convert("RGB")
     except Exception:
         await _send_with_menu(message, "❌ Не удалось обработать изображение.")
         return
-    decoded = pyzbar.decode(img)
+    decoded = _decode_robust(img)
     if not decoded:
         await _send_with_menu(message, "❌ Код не найден на изображении.")
         return
@@ -315,13 +384,6 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
     fio = (profile.get("fio") or "").strip() if profile else ""
     phone = (profile.get("phone") or "").strip() if profile else ""
     username = f"@{message.from_user.username}" if message.from_user.username else "нет"
-    add_barcode_scan(
-        user_id=message.from_user.id,
-        username=username,
-        phone=phone or None,
-        order_number=None,
-        barcode_value=barcode_value,
-    )
     try:
         img_cropped = _crop_to_barcode(img)
         out = io.BytesIO()
@@ -329,18 +391,44 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
         out.seek(0)
         payload = out.getvalue()
     except Exception:
+        logger.exception("Failed to crop barcode image for user_id=%s", message.from_user.id)
         photo_bytes.seek(0)
         payload = photo_bytes.getvalue()
-    input_file = BufferedInputFile(payload, filename="barcode.jpg")
+    safe_barcode = escape(barcode_value)
+    safe_fio = escape(fio or "—")
+    safe_phone = escape(phone or "—")
+    safe_username = escape(username)
     group_caption = (
-        f"{barcode_label}: {barcode_value}\n\n"
+        f"{barcode_label}: {safe_barcode}\n\n"
         f"📦 <b>Выдавать:</b>\n"
-        f"ФИО: {fio or '—'}\n"
-        f"Тел: {phone or '—'}\n"
-        f"Username: {username} (ID: {message.from_user.id})"
+        f"ФИО: {safe_fio}\n"
+        f"Тел: {safe_phone}\n"
+        f"Username: {safe_username} (ID: {message.from_user.id})"
     )
-    await message.bot.send_photo(
-        GROUP_ID, photo=input_file, caption=group_caption, parse_mode="HTML"
+    try:
+        input_file_adm = BufferedInputFile(payload, filename="barcode.jpg")
+        await message.bot.send_photo(
+            ADMIN_ID, photo=input_file_adm, caption=group_caption, parse_mode="HTML"
+        )
+        input_file_grp = BufferedInputFile(payload, filename="barcode.jpg")
+        await message.bot.send_photo(
+            GROUP_ID, photo=input_file_grp, caption=group_caption, parse_mode="HTML"
+        )
+    except Exception:
+        logger.exception(
+            "Forward barcode photo failed user_id=%s", message.from_user.id
+        )
+        await _send_with_menu(
+            message,
+            "❌ Не удалось отправить штрихкод администратору и в группу. Попробуйте ещё раз.",
+        )
+        return
+    add_barcode_scan(
+        user_id=message.from_user.id,
+        username=username,
+        phone=phone or None,
+        order_number=None,
+        barcode_value=barcode_value,
     )
     await _send_with_menu(message, f"✅ {barcode_label} успешно распознан: {barcode_value}")
 
