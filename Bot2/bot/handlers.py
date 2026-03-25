@@ -1,5 +1,6 @@
 import io
 import logging
+from datetime import datetime, timezone, timedelta
 from html import escape
 
 from aiogram import F, Router
@@ -225,9 +226,23 @@ async def cmd_start(message: Message, state: FSMContext):
     )
 
 
+_MSK = timezone(timedelta(hours=3))
+_AFTER_18_WARNING = (
+    "⚠️ При регистрации заказа в боте после 18:00 "
+    "дата доставки в ЛНР переносится на послезавтра."
+)
+
+
+async def _warn_if_after_18(message: Message) -> None:
+    hour = datetime.now(_MSK).hour
+    if hour >= 18 or hour < 6:
+        await message.answer(_AFTER_18_WARNING)
+
+
 # --- Зарегистрировать заказ ---
 @router.message(F.text == "Зарегистрировать заказ")
 async def btn_register_order(message: Message, state: FSMContext):
+    await _warn_if_after_18(message)
     await state.clear()
     profile = get_profile(message.from_user.id)
     fio = (profile.get("fio") or "").strip() if profile else ""
@@ -582,6 +597,7 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
 # --- Оформление заявки ---
 @router.message(Command("order"))
 async def cmd_order(message: Message, state: FSMContext):
+    await _warn_if_after_18(message)
     await state.clear()
     await state.set_state(OrderForm.fio)
     await message.answer(
