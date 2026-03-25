@@ -391,6 +391,7 @@ async def get_order_screenshot(message: Message, state: FSMContext):
 
 @router.message(F.photo)
 async def handle_photo_barcode(message: Message, state: FSMContext):
+    await _warn_if_after_18(message)
     await state.clear()
     photo = message.photo[-1]
     photo_bytes = await message.bot.download(photo)
