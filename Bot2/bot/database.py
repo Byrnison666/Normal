@@ -1,8 +1,14 @@
-"""SQLite хранилище: профили, Ozon ID, товары клиентов."""
+"""SQLite хранилище: профили, Ozon ID, товары клиентов, заказы."""
+import datetime
 import sqlite3
 from pathlib import Path
 
 DB_PATH = Path(__file__).resolve().parent.parent / "bot.db"
+
+ORDER_STATUSES = {
+    "in_transit": "В пути",
+    "arrived": "Прибыл",
+}
 
 
 def get_connection():
@@ -50,6 +56,18 @@ def init_db():
                 barcode_value TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS orders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                username TEXT,
+                fio TEXT,
+                phone TEXT,
+                delivery_address TEXT,
+                barcode_value TEXT,
+                status TEXT NOT NULL DEFAULT 'in_transit',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            );
         """)
         _ensure_column(conn, "profiles", "delivery_address", "TEXT")
 
@@ -63,7 +81,6 @@ def get_profile(user_id: int):
 
 
 def upsert_profile(user_id: int, fio: str, phone: str):
-    import datetime
     now = datetime.datetime.now().isoformat()
     with get_connection() as conn:
         conn.execute(
@@ -76,8 +93,6 @@ def upsert_profile(user_id: int, fio: str, phone: str):
 
 
 def set_delivery_address(user_id: int, address: str) -> None:
-    import datetime
-
     now = datetime.datetime.now().isoformat()
     with get_connection() as conn:
         conn.execute(
@@ -95,7 +110,6 @@ def get_ozon_id(user_id: int) -> str | None:
 
 
 def set_ozon_id(user_id: int, ozon_id: str):
-    import datetime
     now = datetime.datetime.now().isoformat()
     with get_connection() as conn:
         conn.execute(
@@ -116,7 +130,6 @@ def get_products(user_id: int):
 
 
 def add_product(user_id: int, product_name: str = "", product_id: str = ""):
-    import datetime
     now = datetime.datetime.now().isoformat()
     with get_connection() as conn:
         conn.execute(
@@ -131,7 +144,6 @@ def delete_product(product_id: int, user_id: int):
 
 
 def add_barcode_scan(user_id: int, username: str, phone: str | None, order_number: str | None, barcode_value: str):
-    import datetime
     now = datetime.datetime.now().isoformat()
     with get_connection() as conn:
         conn.execute(
@@ -139,3 +151,61 @@ def add_barcode_scan(user_id: int, username: str, phone: str | None, order_numbe
                VALUES (?, ?, ?, ?, ?, ?)""",
             (user_id, username, phone or "", order_number or "", barcode_value, now),
         )
+
+
+def create_order(
+    user_id: int,
+    username: str,
+    fio: str,
+    phone: str,
+    barcode_value: str | None = None,
+    delivery_address: str | None = None,
+) -> int:
+    now = datetime.datetime.now().isoformat()
+    with get_connection() as conn:
+        cur = conn.execute(
+            """INSERT INTO orders (user_id, username, fio, phone, delivery_address, barcode_value, status, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, 'in_transit', ?, ?)""",
+            (user_id, username, fio, phone, delivery_address or "", barcode_value or "", now, now),
+        )
+        return cur.lastrowid
+
+
+def get_order(order_id: int) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return dict(row) if row else None
+
+
+def get_orders_page(offset: int = 0, limit: int = 10, status: str | None = None) -> list[dict]:
+    with get_connection() as conn:
+        if status:
+            rows = conn.execute(
+                "SELECT * FROM orders WHERE status = ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                (status, limit, offset),
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                "SELECT * FROM orders ORDER BY id DESC LIMIT ? OFFSET ?",
+                (limit, offset),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def count_orders(status: str | None = None) -> int:
+    with get_connection() as conn:
+        if status:
+            row = conn.execute("SELECT COUNT(*) FROM orders WHERE status = ?", (status,)).fetchone()
+        else:
+            row = conn.execute("SELECT COUNT(*) FROM orders").fetchone()
+        return row[0]
+
+
+def update_order_status(order_id: int, status: str) -> bool:
+    now = datetime.datetime.now().isoformat()
+    with get_connection() as conn:
+        cur = conn.execute(
+            "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
+            (status, now, order_id),
+        )
+        return cur.rowcount > 0

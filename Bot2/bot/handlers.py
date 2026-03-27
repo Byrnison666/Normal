@@ -15,6 +15,7 @@ from pyzbar import pyzbar
 from bot.config import ADMIN_ID, GROUP_ID
 from bot.database import (
     add_barcode_scan,
+    create_order,
     get_profile,
     set_delivery_address,
     upsert_profile,
@@ -483,6 +484,14 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         )
         return
 
+    order_id = create_order(
+        user_id=message.from_user.id,
+        username=username,
+        fio=fio,
+        phone=phone,
+        barcode_value=barcode_value,
+        delivery_address=delivery,
+    )
     if barcode_value and barcode_label:
         add_barcode_scan(
             user_id=message.from_user.id,
@@ -492,11 +501,11 @@ async def get_order_screenshot(message: Message, state: FSMContext):
             barcode_value=barcode_value,
         )
         await message.answer(
-            f"Заявка успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
+            f"Заявка #{order_id} успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
             reply_markup=main_menu(),
         )
     else:
-        await message.answer("Заявка успешно оформлена.", reply_markup=main_menu())
+        await message.answer(f"Заявка #{order_id} успешно оформлена.", reply_markup=main_menu())
     await state.clear()
 
 
@@ -585,6 +594,14 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
             "❌ Не удалось отправить штрихкод администратору и в группу. Попробуйте ещё раз.",
         )
         return
+    order_id = create_order(
+        user_id=message.from_user.id,
+        username=username,
+        fio=fio,
+        phone=phone,
+        barcode_value=barcode_value,
+        delivery_address=delivery_raw,
+    )
     add_barcode_scan(
         user_id=message.from_user.id,
         username=username,
@@ -592,7 +609,7 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
         order_number=None,
         barcode_value=barcode_value,
     )
-    await _send_with_menu(message, f"✅ {barcode_label} успешно распознан: {barcode_value}")
+    await _send_with_menu(message, f"✅ Заявка #{order_id} оформлена. {barcode_label} распознан: {barcode_value}")
 
 
 # --- Оформление заявки ---

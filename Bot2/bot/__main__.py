@@ -7,6 +7,7 @@ from pathlib import Path
 
 from aiogram import Bot, Dispatcher
 
+from bot.admin import router as admin_router
 from bot.config import BOT_TOKEN
 from bot.database import init_db
 from bot.handlers import router
@@ -48,6 +49,7 @@ async def main():
     await bot.delete_webhook(drop_pending_updates=False)
     dp = Dispatcher()
 
+    dp.include_router(admin_router)
     dp.include_router(router)
 
     await dp.start_polling(bot)
