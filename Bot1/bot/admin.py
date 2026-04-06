@@ -151,8 +151,8 @@ async def cb_change_status(query: CallbackQuery):
     )
 
 
-@router.callback_query(F.data.startswith("adm:issued:"))
-async def cb_issued(query: CallbackQuery):
+@router.callback_query(F.data.startswith("adm:delete:"))
+async def cb_delete_order(query: CallbackQuery):
     if not _is_admin(query.from_user.id):
         await query.answer("Нет доступа", show_alert=True)
         return
@@ -162,9 +162,9 @@ async def cb_issued(query: CallbackQuery):
         await query.answer("Заказ не найден", show_alert=True)
         return
     delete_order(order_id)
-    await query.answer(f"Заказ #{order_id} выдан и удалён")
+    await query.answer(f"Заказ #{order_id} удалён")
     await query.message.edit_text(
-        f"✅ Заказ #{order_id} отмечен как выданный и удалён из базы.",
+        f"🗑 Заказ #{order_id} удалён из базы.",
         reply_markup=admin_menu_keyboard(),
     )
 

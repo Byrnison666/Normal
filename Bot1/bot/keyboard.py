@@ -94,10 +94,10 @@ def order_detail_keyboard(order_id: int, current_status: str) -> InlineKeyboardM
         ])
     elif current_status == "arrived":
         buttons.append([
-            InlineKeyboardButton(text="✅ Выдана", callback_data=f"adm:issued:{order_id}")
-        ])
-        buttons.append([
             InlineKeyboardButton(text="🚚 Вернуть «В пути»", callback_data=f"adm:status:{order_id}:in_transit")
         ])
+    buttons.append([
+        InlineKeyboardButton(text="🗑 Удалить заказ", callback_data=f"adm:delete:{order_id}")
+    ])
     buttons.append([InlineKeyboardButton(text="« Назад к списку", callback_data="adm:orders:all:0")])
     return InlineKeyboardMarkup(inline_keyboard=buttons)
