@@ -8,6 +8,7 @@ DB_PATH = Path(__file__).resolve().parent.parent / "bot.db"
 ORDER_STATUSES = {
     "in_transit": "В пути",
     "arrived": "Прибыл",
+    "issued": "Выдана",
 }
 
 
@@ -186,4 +187,18 @@ def update_order_status(order_id: int, status: str) -> bool:
             "UPDATE orders SET status = ?, updated_at = ? WHERE id = ?",
             (status, now, order_id),
         )
+        return cur.rowcount > 0
+
+
+def get_order_by_barcode(barcode_value: str) -> dict | None:
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT * FROM orders WHERE barcode_value = ?", (barcode_value,)
+        ).fetchone()
+        return dict(row) if row else None
+
+
+def delete_order(order_id: int) -> bool:
+    with get_connection() as conn:
+        cur = conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))
         return cur.rowcount > 0

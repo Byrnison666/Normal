@@ -40,6 +40,15 @@ def confirmation_keyboard() -> InlineKeyboardMarkup:
     )
 
 
+def _fio_initials(fio: str | None) -> str:
+    parts = (fio or "").split()
+    if not parts:
+        return "—"
+    if len(parts) == 1:
+        return parts[0]
+    return parts[0] + " " + " ".join(p[0] + "." for p in parts[1:])
+
+
 def admin_menu_keyboard() -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(
         inline_keyboard=[
@@ -56,7 +65,7 @@ def order_list_keyboard(
     buttons: list[list[InlineKeyboardButton]] = []
     for o in orders:
         label = ORDER_STATUSES.get(o["status"], o["status"])
-        fio_short = (o["fio"] or "—")[:20]
+        fio_short = _fio_initials(o["fio"])
         buttons.append([
             InlineKeyboardButton(
                 text=f"#{o['id']} {fio_short} [{label}]",
@@ -84,6 +93,9 @@ def order_detail_keyboard(order_id: int, current_status: str) -> InlineKeyboardM
             )
         ])
     elif current_status == "arrived":
+        buttons.append([
+            InlineKeyboardButton(text="✅ Выдана", callback_data=f"adm:issued:{order_id}")
+        ])
         buttons.append([
             InlineKeyboardButton(text="🚚 Вернуть «В пути»", callback_data=f"adm:status:{order_id}:in_transit")
         ])

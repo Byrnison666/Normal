@@ -3,11 +3,13 @@ import logging
 from datetime import datetime, timezone, timedelta
 from html import escape
 
-from aiogram import F, Router
+from typing import Any, Awaitable, Callable
+
+from aiogram import BaseMiddleware, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import BufferedInputFile, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Message, TelegramObject
 import zxingcpp
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from pyzbar import pyzbar
@@ -16,6 +18,7 @@ from bot.config import ADMIN_ID, GROUP_ID
 from bot.database import (
     add_barcode_scan,
     create_order,
+    get_order_by_barcode,
     get_profile,
     upsert_profile,
 )
@@ -182,6 +185,66 @@ class ProfileForm(StatesGroup):
     phone = State()
 
 
+class ProfileRequiredMiddleware(BaseMiddleware):
+    """Блокирует доступ к боту, пока профиль не заполнен (ФИО + телефон)."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        if not user:
+            return await handler(event, data)
+
+        if user.id == ADMIN_ID:
+            return await handler(event, data)
+
+        if isinstance(event, Message) and event.text and event.text.strip().startswith("/start"):
+            return await handler(event, data)
+
+        state: FSMContext | None = data.get("state")
+        if state:
+            current = await state.get_state()
+            if current and current.startswith("ProfileForm:"):
+                return await handler(event, data)
+
+        profile = get_profile(user.id)
+        fio = (profile.get("fio") or "").strip() if profile else ""
+        phone = (profile.get("phone") or "").strip() if profile else ""
+
+        if fio and phone:
+            return await handler(event, data)
+
+        if isinstance(event, CallbackQuery):
+            await event.answer()
+
+        target = event if isinstance(event, Message) else (
+            event.message if isinstance(event, CallbackQuery) else None
+        )
+        if not target or not state:
+            return
+
+        if not fio:
+            await state.set_state(ProfileForm.fio)
+            await target.answer(
+                "Для использования бота заполните профиль.\n\n"
+                "Введите ФИО (Фамилия Имя Отчество):",
+                reply_markup=hide_keyboard(),
+            )
+        else:
+            await state.set_state(ProfileForm.phone)
+            await target.answer(
+                "Введите номер телефона:",
+                reply_markup=hide_keyboard(),
+            )
+
+
+router.message.outer_middleware(ProfileRequiredMiddleware())
+router.callback_query.outer_middleware(ProfileRequiredMiddleware())
+
+
 def _send_with_menu(msg: Message, text: str):
     return msg.answer(text, reply_markup=main_menu(), parse_mode="HTML")
 
@@ -337,6 +400,16 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         payload = photo_bytes.getvalue()
         filename = "screenshot.jpg"
 
+    if barcode_value:
+        existing = get_order_by_barcode(barcode_value)
+        if existing:
+            await message.answer(
+                f"⚠️ Заказ с этим кодом уже зарегистрирован (заявка #{existing['id']}).",
+                reply_markup=main_menu(),
+            )
+            await state.clear()
+            return
+
     safe_fio = escape(fio or "—")
     safe_phone = escape(phone or "—")
     safe_username = escape(username)
@@ -418,6 +491,13 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
         await _send_with_menu(message, "❌ Код не найден на изображении.")
         return
     barcode_value, barcode_label = _get_code_text(*picked)
+    existing = get_order_by_barcode(barcode_value)
+    if existing:
+        await _send_with_menu(
+            message,
+            f"⚠️ Заказ с этим кодом уже зарегистрирован (заявка #{existing['id']}).",
+        )
+        return
     profile = get_profile(message.from_user.id)
     fio = (profile.get("fio") or "").strip() if profile else ""
     phone = (profile.get("phone") or "").strip() if profile else ""

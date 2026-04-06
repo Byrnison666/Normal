@@ -3,19 +3,19 @@ import logging
 from datetime import datetime, timezone, timedelta
 from html import escape
 
-from aiogram import F, Router
+from typing import Any, Awaitable, Callable
+
+from aiogram import BaseMiddleware, F, Router
 from aiogram.filters import Command, CommandStart
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import BufferedInputFile, CallbackQuery, Message
+from aiogram.types import BufferedInputFile, CallbackQuery, Message, TelegramObject
 import zxingcpp
 from PIL import Image, ImageEnhance, ImageFilter, ImageOps
 from pyzbar import pyzbar
 
 from bot.config import ADMIN_ID, GROUP_ID
 from bot.database import (
-    add_barcode_scan,
-    create_order,
     get_profile,
     set_delivery_address,
     upsert_profile,
@@ -196,6 +196,74 @@ class OrderForm(StatesGroup):
 class ProfileForm(StatesGroup):
     fio = State()
     phone = State()
+    address = State()
+
+
+class ProfileRequiredMiddleware(BaseMiddleware):
+    """Блокирует доступ к боту, пока профиль не заполнен (ФИО + телефон + адрес)."""
+
+    async def __call__(
+        self,
+        handler: Callable[[TelegramObject, dict[str, Any]], Awaitable[Any]],
+        event: TelegramObject,
+        data: dict[str, Any],
+    ) -> Any:
+        user = data.get("event_from_user")
+        if not user:
+            return await handler(event, data)
+
+        if user.id == ADMIN_ID:
+            return await handler(event, data)
+
+        if isinstance(event, Message) and event.text and event.text.strip().startswith("/start"):
+            return await handler(event, data)
+
+        if isinstance(event, CallbackQuery) and event.data and event.data.startswith("deladdr:"):
+            return await handler(event, data)
+
+        state: FSMContext | None = data.get("state")
+        if state:
+            current = await state.get_state()
+            if current and current.startswith("ProfileForm:"):
+                return await handler(event, data)
+
+        profile = get_profile(user.id)
+        fio = (profile.get("fio") or "").strip() if profile else ""
+        phone = (profile.get("phone") or "").strip() if profile else ""
+        address = (profile.get("delivery_address") or "").strip() if profile else ""
+
+        if fio and phone and address:
+            return await handler(event, data)
+
+        if isinstance(event, CallbackQuery):
+            await event.answer()
+
+        target = event if isinstance(event, Message) else (
+            event.message if isinstance(event, CallbackQuery) else None
+        )
+        if not target or not state:
+            return
+
+        if not fio:
+            await state.set_state(ProfileForm.fio)
+            await target.answer(
+                "Для использования бота заполните профиль.\n\n"
+                "Введите ФИО (Фамилия Имя Отчество):",
+                reply_markup=hide_keyboard(),
+            )
+        elif not phone:
+            await state.set_state(ProfileForm.phone)
+            await target.answer(
+                "Введите номер телефона:",
+                reply_markup=hide_keyboard(),
+            )
+        else:
+            await state.set_state(ProfileForm.address)
+            await _prompt_choose_delivery(target, "Выберите адрес доставки:")
+
+
+router.message.outer_middleware(ProfileRequiredMiddleware())
+router.callback_query.outer_middleware(ProfileRequiredMiddleware())
 
 
 def _send_with_menu(msg: Message, text: str):
@@ -217,8 +285,15 @@ async def cmd_start(message: Message, state: FSMContext):
     profile = get_profile(message.from_user.id)
     fio = (profile.get("fio") or "").strip() if profile else ""
     phone = (profile.get("phone") or "").strip() if profile else ""
-    if fio and phone:
+    address = (profile.get("delivery_address") or "").strip() if profile else ""
+    if fio and phone and address:
         await message.answer(START_TEXT, reply_markup=main_menu())
+        return
+    if fio and phone:
+        await state.set_state(ProfileForm.address)
+        await _prompt_choose_delivery(
+            message, "Приветствую 👋\n\nДля завершения регистрации выберите адрес доставки:"
+        )
         return
     await state.set_state(ProfileForm.fio)
     await message.answer(
@@ -292,11 +367,8 @@ async def profile_phone(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     upsert_profile(message.from_user.id, data["fio"], phone)
-    await state.clear()
-    await message.answer(
-        "Профиль сохранён. Теперь вы можете оформлять заявки — достаточно отправить скриншот штрихкода.",
-        reply_markup=main_menu(),
-    )
+    await state.set_state(ProfileForm.address)
+    await _prompt_choose_delivery(message, "Отлично! Теперь выберите адрес доставки:")
 
 
 @router.callback_query(F.data.startswith("deladdr:"))
@@ -319,6 +391,15 @@ async def cb_delivery_address(query: CallbackQuery, state: FSMContext):
             pass
     chat_id = msg.chat.id if msg else query.from_user.id
     current_state = await state.get_state()
+    if current_state == ProfileForm.address.state:
+        await state.clear()
+        await query.bot.send_message(
+            chat_id,
+            f"Регистрация завершена! Адрес доставки: {label}\n\n"
+            "Теперь вы можете пользоваться ботом.",
+            reply_markup=main_menu(),
+        )
+        return
     if current_state == OrderForm.address.state:
         await state.update_data(delivery_address=label)
         await state.set_state(OrderForm.screenshot)
@@ -332,6 +413,20 @@ async def cb_delivery_address(query: CallbackQuery, state: FSMContext):
         chat_id,
         f"Адрес доставки сохранён:\n{label}",
         reply_markup=main_menu(),
+    )
+
+
+@router.message(ProfileForm.address, F.text)
+async def profile_address_text_fallback(message: Message):
+    await message.answer(
+        "Выберите адрес кнопкой под сообщением «Нажмите кнопку с нужным адресом».",
+    )
+
+
+@router.message(ProfileForm.address, F.photo)
+async def profile_address_photo_fallback(message: Message):
+    await message.answer(
+        "Сначала выберите адрес доставки кнопкой ниже.",
     )
 
 
@@ -484,28 +579,13 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         )
         return
 
-    order_id = create_order(
-        user_id=message.from_user.id,
-        username=username,
-        fio=fio,
-        phone=phone,
-        barcode_value=barcode_value,
-        delivery_address=delivery,
-    )
     if barcode_value and barcode_label:
-        add_barcode_scan(
-            user_id=message.from_user.id,
-            username=username,
-            phone=phone or None,
-            order_number=None,
-            barcode_value=barcode_value,
-        )
         await message.answer(
-            f"Заявка #{order_id} успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
+            f"Заявка успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
             reply_markup=main_menu(),
         )
     else:
-        await message.answer(f"Заявка #{order_id} успешно оформлена.", reply_markup=main_menu())
+        await message.answer("Заявка успешно оформлена.", reply_markup=main_menu())
     await state.clear()
 
 
@@ -594,22 +674,7 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
             "❌ Не удалось отправить штрихкод администратору и в группу. Попробуйте ещё раз.",
         )
         return
-    order_id = create_order(
-        user_id=message.from_user.id,
-        username=username,
-        fio=fio,
-        phone=phone,
-        barcode_value=barcode_value,
-        delivery_address=delivery_raw,
-    )
-    add_barcode_scan(
-        user_id=message.from_user.id,
-        username=username,
-        phone=phone or None,
-        order_number=None,
-        barcode_value=barcode_value,
-    )
-    await _send_with_menu(message, f"✅ Заявка #{order_id} оформлена. {barcode_label} распознан: {barcode_value}")
+    await _send_with_menu(message, f"✅ Заявка оформлена. {barcode_label} распознан: {barcode_value}")
 
 
 # --- Оформление заявки ---

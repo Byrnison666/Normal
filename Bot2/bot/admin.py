@@ -10,6 +10,7 @@ from bot.config import ADMIN_ID
 from bot.database import (
     ORDER_STATUSES,
     count_orders,
+    delete_order,
     get_order,
     get_orders_page,
     update_order_status,
@@ -151,6 +152,24 @@ async def cb_change_status(query: CallbackQuery):
     )
     await query.message.edit_text(
         text, parse_mode="HTML", reply_markup=order_detail_keyboard(order_id, order["status"])
+    )
+
+
+@router.callback_query(F.data.startswith("adm:issued:"))
+async def cb_issued(query: CallbackQuery):
+    if not _is_admin(query.from_user.id):
+        await query.answer("Нет доступа", show_alert=True)
+        return
+    order_id = int(query.data.split(":")[2])
+    order = get_order(order_id)
+    if not order:
+        await query.answer("Заказ не найден", show_alert=True)
+        return
+    delete_order(order_id)
+    await query.answer(f"Заказ #{order_id} выдан и удалён")
+    await query.message.edit_text(
+        f"✅ Заказ #{order_id} отмечен как выданный и удалён из базы.",
+        reply_markup=admin_menu_keyboard(),
     )
 
 
