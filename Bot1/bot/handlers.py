@@ -287,6 +287,17 @@ async def _warn_if_after_18(message: Message) -> None:
         await message.answer(_AFTER_18_WARNING)
 
 
+_QR_NIGHT_BLOCK = (
+    "⚠️ WB код действует только до 23:59, скиньте код после 00:00 пожалуйста, "
+    "чтобы не дублировать код."
+)
+
+
+def _is_qr_blocked_time() -> bool:
+    hour = datetime.now(_MSK).hour
+    return 18 <= hour <= 23
+
+
 # --- Зарегистрировать заказ ---
 @router.message(F.text == "Зарегистрировать заказ")
 async def btn_register_order(message: Message, state: FSMContext):
@@ -400,6 +411,10 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         payload = photo_bytes.getvalue()
         filename = "screenshot.jpg"
 
+    if barcode_label == "QR" and _is_qr_blocked_time():
+        await message.answer(_QR_NIGHT_BLOCK, reply_markup=hide_keyboard())
+        return
+
     if barcode_value:
         existing = get_order_by_barcode(barcode_value)
         if existing:
@@ -491,6 +506,9 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
         await _send_with_menu(message, "❌ Код не найден на изображении.")
         return
     barcode_value, barcode_label = _get_code_text(*picked)
+    if barcode_label == "QR" and _is_qr_blocked_time():
+        await _send_with_menu(message, _QR_NIGHT_BLOCK)
+        return
     existing = get_order_by_barcode(barcode_value)
     if existing:
         await _send_with_menu(
