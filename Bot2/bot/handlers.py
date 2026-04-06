@@ -16,6 +16,9 @@ from pyzbar import pyzbar
 
 from bot.config import ADMIN_ID, GROUP_ID
 from bot.database import (
+    add_barcode_scan,
+    create_order,
+    get_order_by_barcode,
     get_profile,
     set_delivery_address,
     upsert_profile,
@@ -544,6 +547,16 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         await message.answer(_QR_NIGHT_BLOCK, reply_markup=hide_keyboard())
         return
 
+    if barcode_value:
+        existing = get_order_by_barcode(barcode_value)
+        if existing:
+            await message.answer(
+                f"⚠️ Заказ с этим кодом уже зарегистрирован (заявка #{existing['id']}).",
+                reply_markup=main_menu(),
+            )
+            await state.clear()
+            return
+
     safe_fio = escape(fio or "—")
     safe_phone = escape(phone or "—")
     safe_username = escape(username)
@@ -594,13 +607,28 @@ async def get_order_screenshot(message: Message, state: FSMContext):
         )
         return
 
+    order_id = create_order(
+        user_id=message.from_user.id,
+        username=username,
+        fio=fio,
+        phone=phone,
+        barcode_value=barcode_value,
+        delivery_address=delivery,
+    )
     if barcode_value and barcode_label:
+        add_barcode_scan(
+            user_id=message.from_user.id,
+            username=username,
+            phone=phone or None,
+            order_number=None,
+            barcode_value=barcode_value,
+        )
         await message.answer(
-            f"Заявка успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
+            f"Заявка #{order_id} успешно оформлена.\n{barcode_label} успешно распознан: {barcode_value}",
             reply_markup=main_menu(),
         )
     else:
-        await message.answer("Заявка успешно оформлена.", reply_markup=main_menu())
+        await message.answer(f"Заявка #{order_id} успешно оформлена.", reply_markup=main_menu())
     await state.clear()
 
 
@@ -627,6 +655,13 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
     barcode_value, barcode_label = _get_code_text(*picked)
     if barcode_label == "QR" and _is_qr_blocked_time():
         await _send_with_menu(message, _QR_NIGHT_BLOCK)
+        return
+    existing = get_order_by_barcode(barcode_value)
+    if existing:
+        await _send_with_menu(
+            message,
+            f"⚠️ Заказ с этим кодом уже зарегистрирован (заявка #{existing['id']}).",
+        )
         return
     profile = get_profile(message.from_user.id)
     fio = (profile.get("fio") or "").strip() if profile else ""
@@ -692,7 +727,22 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
             "❌ Не удалось отправить штрихкод администратору и в группу. Попробуйте ещё раз.",
         )
         return
-    await _send_with_menu(message, f"✅ Заявка оформлена. {barcode_label} распознан: {barcode_value}")
+    order_id = create_order(
+        user_id=message.from_user.id,
+        username=username,
+        fio=fio,
+        phone=phone,
+        barcode_value=barcode_value,
+        delivery_address=delivery_raw,
+    )
+    add_barcode_scan(
+        user_id=message.from_user.id,
+        username=username,
+        phone=phone or None,
+        order_number=None,
+        barcode_value=barcode_value,
+    )
+    await _send_with_menu(message, f"✅ Заявка #{order_id} оформлена. {barcode_label} распознан: {barcode_value}")
 
 
 # --- Оформление заявки ---
