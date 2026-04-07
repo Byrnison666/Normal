@@ -3,7 +3,7 @@ import logging
 
 from aiogram import F, Router
 from aiogram.filters import Command
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message
 from html import escape
 
 from bot.config import ADMIN_ID
@@ -184,7 +184,6 @@ async def cb_notify_arrived(query: CallbackQuery):
         await query.answer("Заказ не найден", show_alert=True)
         return
 
-    update_order_status(order_id, "arrived")
     try:
         addr = order.get("delivery_address") or ""
         addr_line = f"\nАдрес получения: {addr}" if addr else ""
@@ -193,25 +192,17 @@ async def cb_notify_arrived(query: CallbackQuery):
             f"📬 Ваша посылка (заказ #{order_id}) прибыла!{addr_line}\n"
             f"Приходите за получением. Для получения назовите ФИО",
         )
-        await query.answer("Уведомление отправлено")
         logger.info("Arrival notification sent to user_id=%s order=%s", order["user_id"], order_id)
     except Exception:
         logger.exception("Failed to send arrival notification user_id=%s", order["user_id"])
         await query.answer("Не удалось отправить уведомление", show_alert=True)
 
-    order = get_order(order_id)
-    status_label = ORDER_STATUSES.get(order["status"], order["status"])
-    text = (
-        f"📦 <b>Заказ #{order['id']}</b>\n\n"
-        f"👤 ФИО: {escape(order['fio'] or '—')}\n"
-        f"📱 Тел: {escape(order['phone'] or '—')}\n"
-        f"📍 Адрес: {escape(order['delivery_address'] or '—')}\n"
-        f"🔖 Штрихкод: {escape(order['barcode_value'] or '—')}\n"
-        f"📊 Статус: <b>{status_label}</b>\n"
-        f"📅 Создан: {order['created_at'][:16]}\n"
-        f"🔄 Обновлён: {order['updated_at'][:16]}\n"
-        f"🆔 User ID: {order['user_id']}"
-    )
+    delete_order(order_id)
+    logger.info("Order #%s deleted after arrival notification", order_id)
+    await query.answer("Уведомление отправлено, заказ удалён")
     await query.message.edit_text(
-        text, parse_mode="HTML", reply_markup=order_detail_keyboard(order_id, order["status"])
+        f"✅ Заказ #{order_id} — уведомление отправлено, заказ удалён из базы.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="« Назад к списку", callback_data="adm:orders:all:0")]
+        ]),
     )
