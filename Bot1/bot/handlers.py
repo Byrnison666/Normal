@@ -22,7 +22,7 @@ from bot.database import (
     get_profile,
     upsert_profile,
 )
-from bot.keyboard import hide_keyboard, main_menu
+from bot.keyboard import hide_keyboard, main_menu, profile_keyboard
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -181,6 +181,11 @@ class OrderForm(StatesGroup):
 
 
 class ProfileForm(StatesGroup):
+    fio = State()
+    phone = State()
+
+
+class EditProfileForm(StatesGroup):
     fio = State()
     phone = State()
 
@@ -347,6 +352,89 @@ async def profile_phone(message: Message, state: FSMContext):
     await state.clear()
     await message.answer(
         "Профиль сохранён. Теперь вы можете оформлять заявки — достаточно отправить скриншот штрихкода.",
+        reply_markup=main_menu(),
+    )
+
+
+# --- Мой профиль ---
+@router.message(F.text == "Мой профиль")
+async def btn_my_profile(message: Message, state: FSMContext):
+    await state.clear()
+    profile = get_profile(message.from_user.id)
+    fio = (profile.get("fio") or "—") if profile else "—"
+    phone = (profile.get("phone") or "—") if profile else "—"
+    text = (
+        "👤 <b>Мой профиль</b>\n\n"
+        f"ФИО: {escape(fio)}\n"
+        f"Телефон: {escape(phone)}"
+    )
+    await message.answer(text, parse_mode="HTML", reply_markup=profile_keyboard())
+
+
+@router.callback_query(F.data == "profile:edit_fio")
+async def cb_edit_fio(query: CallbackQuery, state: FSMContext):
+    await query.answer()
+    await state.set_state(EditProfileForm.fio)
+    if query.message:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await query.message.answer(
+        "Введите новое ФИО (Фамилия Имя Отчество):",
+        reply_markup=hide_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "profile:edit_phone")
+async def cb_edit_phone(query: CallbackQuery, state: FSMContext):
+    await query.answer()
+    await state.set_state(EditProfileForm.phone)
+    if query.message:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await query.message.answer(
+        "Введите новый номер телефона:",
+        reply_markup=hide_keyboard(),
+    )
+
+
+@router.message(EditProfileForm.fio, F.text)
+async def edit_profile_fio(message: Message, state: FSMContext):
+    fio = (message.text or "").strip()
+    if len(fio.split()) < 2:
+        await message.answer("Введите ФИО полностью (Фамилия Имя Отчество)")
+        return
+    profile = get_profile(message.from_user.id)
+    phone = (profile.get("phone") or "") if profile else ""
+    upsert_profile(message.from_user.id, fio, phone)
+    await state.clear()
+    await message.answer(
+        f"✅ ФИО обновлено: {escape(fio)}",
+        parse_mode="HTML",
+        reply_markup=main_menu(),
+    )
+
+
+@router.message(EditProfileForm.phone, F.text)
+async def edit_profile_phone(message: Message, state: FSMContext):
+    phone = (message.text or "").strip()
+    allowed = set("+0123456789()- ")
+    if not phone or any(ch not in allowed for ch in phone):
+        await message.answer("Введите корректный номер телефона, например +79991234567")
+        return
+    if sum(ch.isdigit() for ch in phone) < 10:
+        await message.answer("Номер слишком короткий")
+        return
+    profile = get_profile(message.from_user.id)
+    fio = (profile.get("fio") or "") if profile else ""
+    upsert_profile(message.from_user.id, fio, phone)
+    await state.clear()
+    await message.answer(
+        f"✅ Телефон обновлён: {escape(phone)}",
+        parse_mode="HTML",
         reply_markup=main_menu(),
     )
 

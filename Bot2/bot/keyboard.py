@@ -17,10 +17,21 @@ def main_menu() -> ReplyKeyboardMarkup:
                 KeyboardButton(text="Инструкция"),
                 KeyboardButton(text="Памятка"),
             ],
+            [KeyboardButton(text="Мой профиль")],
             [KeyboardButton(text="Адрес доставки")],
             [KeyboardButton(text="Поддержка")],
         ],
         resize_keyboard=True,
+    )
+
+
+def profile_keyboard() -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(
+        inline_keyboard=[
+            [InlineKeyboardButton(text="Изменить ФИО", callback_data="profile:edit_fio")],
+            [InlineKeyboardButton(text="Изменить телефон", callback_data="profile:edit_phone")],
+            [InlineKeyboardButton(text="Изменить адрес", callback_data="profile:edit_address")],
+        ]
     )
 
 

@@ -23,7 +23,7 @@ from bot.database import (
     set_delivery_address,
     upsert_profile,
 )
-from bot.keyboard import delivery_address_keyboard, hide_keyboard, main_menu
+from bot.keyboard import delivery_address_keyboard, hide_keyboard, main_menu, profile_keyboard
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -200,6 +200,11 @@ class ProfileForm(StatesGroup):
     fio = State()
     phone = State()
     address = State()
+
+
+class EditProfileForm(StatesGroup):
+    fio = State()
+    phone = State()
 
 
 class ProfileRequiredMiddleware(BaseMiddleware):
@@ -477,6 +482,107 @@ async def btn_delivery_settings(message: Message, state: FSMContext):
     else:
         lead = "Адрес доставки ещё не выбран. Выберите вариант:"
     await _prompt_choose_delivery(message, lead)
+
+
+# --- Мой профиль ---
+@router.message(F.text == "Мой профиль")
+async def btn_my_profile(message: Message, state: FSMContext):
+    await state.clear()
+    profile = get_profile(message.from_user.id)
+    fio = (profile.get("fio") or "—") if profile else "—"
+    phone = (profile.get("phone") or "—") if profile else "—"
+    address = (profile.get("delivery_address") or "—") if profile else "—"
+    text = (
+        "👤 <b>Мой профиль</b>\n\n"
+        f"ФИО: {escape(fio)}\n"
+        f"Телефон: {escape(phone)}\n"
+        f"Адрес доставки: {escape(address)}"
+    )
+    await message.answer(text, parse_mode="HTML", reply_markup=profile_keyboard())
+
+
+@router.callback_query(F.data == "profile:edit_fio")
+async def cb_edit_fio(query: CallbackQuery, state: FSMContext):
+    await query.answer()
+    await state.set_state(EditProfileForm.fio)
+    if query.message:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await query.message.answer(
+        "Введите новое ФИО (Фамилия Имя Отчество):",
+        reply_markup=hide_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "profile:edit_phone")
+async def cb_edit_phone(query: CallbackQuery, state: FSMContext):
+    await query.answer()
+    await state.set_state(EditProfileForm.phone)
+    if query.message:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    await query.message.answer(
+        "Введите новый номер телефона:",
+        reply_markup=hide_keyboard(),
+    )
+
+
+@router.callback_query(F.data == "profile:edit_address")
+async def cb_edit_address(query: CallbackQuery, state: FSMContext):
+    await query.answer()
+    if query.message:
+        try:
+            await query.message.edit_reply_markup(reply_markup=None)
+        except Exception:
+            pass
+    chat_id = query.message.chat.id if query.message else query.from_user.id
+    await query.bot.send_message(
+        chat_id,
+        "Выберите новый адрес доставки:",
+        reply_markup=delivery_address_keyboard(),
+    )
+
+
+@router.message(EditProfileForm.fio, F.text)
+async def edit_profile_fio(message: Message, state: FSMContext):
+    fio = (message.text or "").strip()
+    if len(fio.split()) < 2:
+        await message.answer("Введите ФИО полностью (Фамилия Имя Отчество)")
+        return
+    profile = get_profile(message.from_user.id)
+    phone = (profile.get("phone") or "") if profile else ""
+    upsert_profile(message.from_user.id, fio, phone)
+    await state.clear()
+    await message.answer(
+        f"✅ ФИО обновлено: {escape(fio)}",
+        parse_mode="HTML",
+        reply_markup=main_menu(),
+    )
+
+
+@router.message(EditProfileForm.phone, F.text)
+async def edit_profile_phone(message: Message, state: FSMContext):
+    phone = (message.text or "").strip()
+    allowed = set("+0123456789()- ")
+    if not phone or any(ch not in allowed for ch in phone):
+        await message.answer("Введите корректный номер телефона, например +79991234567")
+        return
+    if sum(ch.isdigit() for ch in phone) < 10:
+        await message.answer("Номер слишком короткий")
+        return
+    profile = get_profile(message.from_user.id)
+    fio = (profile.get("fio") or "") if profile else ""
+    upsert_profile(message.from_user.id, fio, phone)
+    await state.clear()
+    await message.answer(
+        f"✅ Телефон обновлён: {escape(phone)}",
+        parse_mode="HTML",
+        reply_markup=main_menu(),
+    )
 
 
 # --- Инструкция ---
