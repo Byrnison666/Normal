@@ -18,3 +18,5 @@
 .lesshst
 resize.log
 1__git_backup/
+.antigravity-server/
+.gemini/
