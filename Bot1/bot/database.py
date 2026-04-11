@@ -198,6 +198,18 @@ def get_order_by_barcode(barcode_value: str) -> dict | None:
         return dict(row) if row else None
 
 
+def backfill_orders_profile(user_id: int, fio: str, phone: str) -> int:
+    now = datetime.datetime.now().isoformat()
+    with get_connection() as conn:
+        cur = conn.execute(
+            """UPDATE orders SET fio = ?, phone = ?, updated_at = ?
+               WHERE user_id = ?
+                 AND (COALESCE(TRIM(fio),'') = '' OR COALESCE(TRIM(phone),'') = '')""",
+            (fio, phone, now, user_id),
+        )
+        return cur.rowcount
+
+
 def delete_order(order_id: int) -> bool:
     with get_connection() as conn:
         cur = conn.execute("DELETE FROM orders WHERE id = ?", (order_id,))

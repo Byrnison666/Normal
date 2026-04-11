@@ -17,6 +17,7 @@ from pyzbar import pyzbar
 from bot.config import ADMIN_ID, GROUP_ID
 from bot.database import (
     add_barcode_scan,
+    backfill_orders_profile,
     create_order,
     get_order_by_barcode,
     get_profile,
@@ -349,6 +350,7 @@ async def profile_phone(message: Message, state: FSMContext):
         return
     data = await state.get_data()
     upsert_profile(message.from_user.id, data["fio"], phone)
+    backfill_orders_profile(message.from_user.id, data["fio"], phone)
     await state.clear()
     await message.answer(
         "Профиль сохранён. Теперь вы можете оформлять заявки — достаточно отправить скриншот штрихкода.",
@@ -575,6 +577,17 @@ async def get_order_screenshot(message: Message, state: FSMContext):
 
 @router.message(F.photo)
 async def handle_photo_barcode(message: Message, state: FSMContext):
+    profile = get_profile(message.from_user.id)
+    fio_check = (profile.get("fio") or "").strip() if profile else ""
+    phone_check = (profile.get("phone") or "").strip() if profile else ""
+    if not fio_check or not phone_check:
+        await state.set_state(ProfileForm.fio)
+        await message.answer(
+            "Для оформления заказа сначала заполните профиль.\n\n"
+            "Введите ФИО (Фамилия Имя Отчество):",
+            reply_markup=hide_keyboard(),
+        )
+        return
     await _warn_if_after_18(message)
     await state.clear()
     photo = message.photo[-1]
