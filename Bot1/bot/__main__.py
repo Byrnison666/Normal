@@ -46,16 +46,14 @@ async def main():
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     )
 
-    # Telegram connectivity can be unstable; keep the service alive and retry.
-    while True:
-        # aiogram expects session.timeout to be an int (seconds) for polling math.
-        session = AiohttpSession()
-        session.timeout = 20
-        bot = Bot(token=BOT_TOKEN, session=session)
+    dp = Dispatcher()
+    dp.include_router(admin_router)
+    dp.include_router(router)
 
-        dp = Dispatcher()
-        dp.include_router(admin_router)
-        dp.include_router(router)
+    while True:
+        session = AiohttpSession()
+        session.timeout = 60
+        bot = Bot(token=BOT_TOKEN, session=session)
 
         try:
             try:
