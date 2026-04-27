@@ -5,7 +5,6 @@ import logging
 import os
 from pathlib import Path
 
-from aiohttp import ClientTimeout
 from aiogram import Bot, Dispatcher
 from aiogram.client.session.aiohttp import AiohttpSession
 
@@ -46,15 +45,29 @@ async def main():
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     )
 
-    # Avoid long stalls on Telegram network issues (timeouts/disconnects).
-    session = AiohttpSession(timeout=ClientTimeout(total=20))
-    bot = Bot(token=BOT_TOKEN, session=session)
-    await bot.delete_webhook(drop_pending_updates=False)
-    dp = Dispatcher()
+    # Telegram connectivity can be unstable; keep the service alive and retry.
+    while True:
+        # aiogram expects session.timeout to be an int (seconds) for polling math.
+        session = AiohttpSession()
+        session.timeout = 20
+        bot = Bot(token=BOT_TOKEN, session=session)
 
-    dp.include_router(router)
+        dp = Dispatcher()
+        dp.include_router(router)
 
-    await dp.start_polling(bot)
+        try:
+            try:
+                await bot.delete_webhook(drop_pending_updates=False)
+            except Exception:
+                logging.exception("Failed to delete webhook; continuing with polling")
+
+            await dp.start_polling(bot)
+            return
+        except Exception:
+            logging.exception("Polling crashed; retrying in 5 seconds")
+            await asyncio.sleep(5)
+        finally:
+            await bot.session.close()
 
 
 if __name__ == "__main__":
