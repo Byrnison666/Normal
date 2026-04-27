@@ -5,7 +5,9 @@ import logging
 import os
 from pathlib import Path
 
+from aiohttp import ClientTimeout
 from aiogram import Bot, Dispatcher
+from aiogram.client.session.aiohttp import AiohttpSession
 
 from bot.config import BOT_TOKEN
 from bot.database import init_db
@@ -44,7 +46,9 @@ async def main():
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s"
     )
 
-    bot = Bot(token=BOT_TOKEN)
+    # Avoid long stalls on Telegram network issues (timeouts/disconnects).
+    session = AiohttpSession(timeout=ClientTimeout(total=20))
+    bot = Bot(token=BOT_TOKEN, session=session)
     await bot.delete_webhook(drop_pending_updates=False)
     dp = Dispatcher()
 

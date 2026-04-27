@@ -472,7 +472,8 @@ async def get_order_screenshot(message: Message, state: FSMContext):
     username = f"@{message.from_user.username}" if message.from_user.username else "нет"
 
     photo = message.photo[-1]
-    photo_bytes = await message.bot.download(photo)
+    # Keep the handler responsive even during Telegram outages.
+    photo_bytes = await message.bot.download(photo, timeout=20)
     barcode_value = None
     barcode_label = None
 
@@ -591,7 +592,8 @@ async def handle_photo_barcode(message: Message, state: FSMContext):
     await _warn_if_after_18(message)
     await state.clear()
     photo = message.photo[-1]
-    photo_bytes = await message.bot.download(photo)
+    # Keep the handler responsive even during Telegram outages.
+    photo_bytes = await message.bot.download(photo, timeout=20)
     if photo_bytes is None:
         await _send_with_menu(message, "❌ Не удалось загрузить фото.")
         return
